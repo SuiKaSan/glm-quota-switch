@@ -1,0 +1,13 @@
+{
+  "name": "glm-quota-switch",
+  "private": true,
+  "description": "Orca 插件「智谱额度切换」：几个智谱团队版账号轮流用，额度快用完时自动换号",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "orca plugin test ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

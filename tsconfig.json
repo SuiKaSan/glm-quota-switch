@@ -1,0 +1,22 @@
+{
+  "extends": "./.orca/types/tsconfig.json",
+  "compilerOptions": {
+    // 基础配置只认 Orca 自己的类型；这里把 Node 的类型定义也加进来，好让 npm run typecheck 能查出 node:* 的错。
+    "typeRoots": [
+      "./.orca/types",
+      "./node_modules/@types"
+    ],
+    "types": [
+      "node",
+      "orca",
+      "orca-host",
+      "orca-frame",
+      "orca-worker",
+      "orca-services",
+      "orca-testing"
+    ]
+  },
+  "include": [
+    "src"
+  ]
+}

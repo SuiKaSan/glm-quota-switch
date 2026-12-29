@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 2,
+  "id": "glm-quota-switch",
+  "name": "智谱额度切换",
+  "version": "0.1.0",
+  "description": "多个智谱团队版账号轮流用：额度快用完时自动换号，在 Orca 里看每个号的剩余额度和重置卡。",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "quota",
+        "title": "智谱额度切换",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "quota.open",
+        "title": "智谱额度切换：打开面板",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "quota",
+        "text": "智谱额度",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "智谱额度切换：点一下打开面板",
+        "command": "quota.open"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

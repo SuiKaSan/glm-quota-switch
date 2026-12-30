@@ -20,8 +20,9 @@ export type Outcome =
   /**
    * 超时、连接失败、401、403、404、408、409、451 和 5xx。这个请求换下一个号，出错的号先停用，
    * 额度够线却连续出错就停几分钟。
+   * said 是上游在错误返回体里说的话，只在返回体里没有数字错误码时才有，跟着换号原因走。
    */
-  | { kind: 'fault'; detail: string }
+  | { kind: 'fault'; detail: string; said?: string }
   /** 请求本身有问题的 4xx（400 等）。不换号，报错原样交给客户端。 */
   | { kind: 'bad'; detail: string }
 
@@ -37,15 +38,51 @@ function errorCode(body: unknown): string | null {
   return /^\d+$/.test(code) ? code : null
 }
 
-/** 按上游回的状态码和返回体，判断要不要换号、出错号怎么处置。body 是解析过的 JSON，解析不出来是 null。 */
-export function classify(status: number, body: unknown): Outcome {
+/** 换号原因里最多带多少个字的上游原话。 */
+const SAID_LIMIT = 80
+
+function jsonOf(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+/** JSON 返回体里写着原因的那几个位置：JSON-RPC 的 error.message、智谱格式的 error.message，或者 message、msg、一个字符串的 error。 */
+function saidOf(body: unknown): string | null {
+  if (body === null || typeof body !== 'object') return null
+  const error = (body as { error?: unknown }).error
+  const places = [error !== null && typeof error === 'object' ? (error as { message?: unknown }).message : error, (body as { message?: unknown }).message, (body as { msg?: unknown }).msg]
+  for (const place of places) {
+    if (typeof place === 'string' && place.trim() !== '') return place.trim()
+  }
+  return null
+}
+
+/**
+ * 上游在错误返回体里说的话，压成一行，最多 80 个字。返回体是 JSON 时只取里面写原因的那一句，别的取开头。
+ * 用在返回体里没有数字错误码的失败上：2026-12-30 联网搜索的 MCP 接口回过两次 500，返回体没留下来，事后查不出原因。
+ */
+export function errorExcerpt(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (flat === '') return ''
+  const said = (saidOf(jsonOf(flat)) ?? flat).replace(/\s+/g, ' ').trim()
+  return said.length > SAID_LIMIT ? `${said.slice(0, SAID_LIMIT)}…` : said
+}
+
+/**
+ * 按上游回的状态码和返回体，判断要不要换号、出错号怎么处置。body 是解析过的 JSON，解析不出来是 null。
+ * excerpt 是返回体的原话（errorExcerpt 的结果），有数字错误码时用不上，没有时跟着换号原因走。
+ */
+export function classify(status: number, body: unknown, excerpt = ''): Outcome {
   if (status < 400) return { kind: 'ok', detail: '' }
   const code = errorCode(body)
   const detail = code ? `HTTP ${status} ${code}` : `HTTP ${status}`
   if (NO_SWITCH.has(status)) return { kind: 'bad', detail }
   // 1302 是限速，跟额度没关系；别的没见过的 429 也当限速处理，不停用。
   if (status === 429) return { kind: code === '1308' ? 'quota' : 'rate', detail }
-  return { kind: 'fault', detail }
+  return code || excerpt === '' ? { kind: 'fault', detail } : { kind: 'fault', detail, said: excerpt }
 }
 
 /** 换号的原因，写给人看的。 */
@@ -60,7 +97,8 @@ export function reasonText(outcome: Outcome): string {
     case 'bad':
       return `请求无效（${outcome.detail}）`
     case 'fault':
-      return `请求异常（${outcome.detail}）`
+      // 上游说了话就带上：面板的切换记录和状态里都看得到，下次出错查得出原因。
+      return outcome.said ? `请求异常（${outcome.detail}）：${outcome.said}` : `请求异常（${outcome.detail}）`
   }
 }
 

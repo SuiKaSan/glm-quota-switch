@@ -4,7 +4,7 @@ import { createServer, type ClientRequest, type IncomingMessage, type Server, ty
 import { request as httpsRequest } from 'node:https'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import type { ProxyLogEntry, SwitchEvent } from './protocol'
-import { classify, reasonText, type Outcome, type Verdict } from './selector'
+import { classify, errorExcerpt, reasonText, type Outcome, type Verdict } from './selector'
 
 const UPSTREAM_HOST = 'open.bigmodel.cn'
 
@@ -227,8 +227,10 @@ function attempt(context: {
         if (status >= 400) {
           // 错误响应整段读完，看清错误码再决定换不换号。
           void readErrorBody(up).then(({ body: error, truncated }) => {
-            const parsed = parseJson(decode(error, up.headers['content-encoding']))
-            fail(classify(status, parsed), { status, headers: up.headers, body: error, truncated })
+            const decoded = decode(error, up.headers['content-encoding'])
+            // 上游的原话跟着换号原因走。里面要是带着这个号的 key，换掉。
+            const plain = decoded.toString('utf8').split(candidate.key).join('<key>')
+            fail(classify(status, parseJson(decoded), errorExcerpt(plain)), { status, headers: up.headers, body: error, truncated })
           })
           return
         }

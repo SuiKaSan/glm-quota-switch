@@ -1,7 +1,7 @@
 // 选号和出错以后怎么处置。纯逻辑。
 import { assert, test } from 'orca/testing'
 import type { QuotaSnapshot } from './protocol'
-import { BACKOFF_MS, FAULTS_BEFORE_BACKOFF, Selector, classify, reasonText, type Outcome, type Contender } from './selector'
+import { BACKOFF_MS, FAULTS_BEFORE_BACKOFF, Selector, classify, errorExcerpt, reasonText, type Outcome, type Contender } from './selector'
 
 const MINUTE = 60 * 1000
 const T0 = 1798470000000
@@ -53,6 +53,28 @@ test('按状态码和错误码判断换不换号', async () => {
   assert.equal(reasonText(RATE), '触发限速（HTTP 429 1302）')
   assert.equal(reasonText(QUOTA), '额度已用完（HTTP 429 1308）')
   assert.equal(reasonText({ kind: 'fault', detail: '无法连接智谱：fetch failed' }), '请求异常（无法连接智谱：fetch failed）')
+  // 返回体里没有数字错误码时，把上游的原话跟着换号原因带走；有数字错误码时代码已经够用。
+  assert.deepEqual(classify(500, null, '内部错误'), { kind: 'fault', detail: 'HTTP 500', said: '内部错误' })
+  assert.equal(reasonText({ kind: 'fault', detail: 'HTTP 500', said: '内部错误' }), '请求异常（HTTP 500）：内部错误')
+  assert.deepEqual(classify(500, { error: { code: '500', message: '内部错误' } }, '内部错误'), { kind: 'fault', detail: 'HTTP 500 500' })
+  // 限速和额度用完也不带：原因就是那两个代码。
+  assert.deepEqual(classify(429, null, '内部错误'), { kind: 'rate', detail: 'HTTP 429' })
+  // 请求无效的那种不带原话：报错本来就原样交给客户端了。
+  assert.deepEqual(classify(400, null, '内部错误'), { kind: 'bad', detail: 'HTTP 400' })
+})
+
+test('上游在错误返回体里说的话：JSON 取写原因的那一句，别的取开头，压成一行、最多 80 个字', async () => {
+  // MCP 接口的 JSON-RPC 错误：错误码是负数，原因在 error.message。
+  assert.equal(errorExcerpt('{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal\\nerror","data":{"x":1}}}'), 'Internal error')
+  assert.equal(errorExcerpt('{"type":"error","error":{"type":"api_error","message":"系统繁忙"},"request_id":"r1"}'), '系统繁忙')
+  assert.equal(errorExcerpt('{"code":500,"msg":"系统繁忙","success":false}'), '系统繁忙')
+  assert.equal(errorExcerpt('{"error":"upstream timeout"}'), 'upstream timeout')
+  // 不是 JSON，或者 JSON 里没写原因：取开头。
+  assert.equal(errorExcerpt('<html>\n  <body>502 Bad Gateway</body>\n</html>'), '<html> <body>502 Bad Gateway</body> </html>')
+  assert.equal(errorExcerpt('{"error":{"code":-32603}}'), '{"error":{"code":-32603}}')
+  assert.equal(errorExcerpt('字'.repeat(100)), `${'字'.repeat(80)}…`)
+  assert.equal(errorExcerpt('{"message":"' + '长'.repeat(90) + '"}'), `${'长'.repeat(80)}…`)
+  assert.equal(errorExcerpt('  \n '), '')
 })
 
 test('够线的按传入的顺序排在前面；不够线的跟在后面，剩得多的在前；没读数的当能用', async () => {

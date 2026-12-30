@@ -199,6 +199,26 @@ test('429 1308 是额度用完；没见过的 429 当限速；5xx 也换号', as
   })
 })
 
+test('5xx 的返回体里没有数字错误码时，换号原因带上上游的原话；原话里带着 key 就换掉', async () => {
+  const say: Responder = (res, key) => {
+    res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: `内部错误，收到的是 ${key}`, data: {} } }))
+  }
+  await withProxy(byKey({ [KEYS.a]: say }), async (h) => {
+    const res = await call(h.port, { path: '/api/mcp/web_search_prime/mcp' })
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { key: KEYS.b })
+    assert.deepEqual(kinds(h), ['a:fault', 'b:ok'])
+    assert.deepEqual(h.reports[0]?.outcome, { kind: 'fault', detail: 'HTTP 500', said: '内部错误，收到的是 <key>' })
+    assert.equal(h.switches[0]?.reason, '请求异常（HTTP 500）：内部错误，收到的是 <key>')
+  })
+  // 有数字错误码的还是只写代码。
+  await withProxy(byKey({ [KEYS.a]: failUpstreamWith(503, '500') }), async (h) => {
+    assert.equal((await call(h.port)).status, 200)
+    assert.equal(h.switches[0]?.reason, '请求异常（HTTP 503 500）')
+  })
+})
+
 test('400 这类请求本身的错不换号，报错原样交给客户端', async () => {
   await withProxy(byKey({ [KEYS.a]: failUpstreamWith(400, '1211') }), async (h) => {
     const res = await call(h.port)

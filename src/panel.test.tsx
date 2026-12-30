@@ -873,12 +873,99 @@ test('接管要点两下：第一下只问一句，确认了才发请求', async
     assert.deepEqual(sent, ['takeover.start'])
     const text = words(view)
     assert.ok(text.includes('已接管'), text)
-    assert.ok(text.includes('Claude Code 的模型请求经过插件，当前使用 主力。MCP 需在新开的会话中才会经过插件。'), text)
+    // 常驻的那一块只说一句。哪个账号在用，卡片上有“使用中”；MCP 要新开会话这件事只写在下面一次性的提示里。
+    assert.ok(text.includes('Claude Code 的模型请求和 MCP 均经过插件。'), text)
+    assert.equal(text.includes('MCP 需在新开的会话中才会经过插件'), false, text)
     assert.ok(text.includes('接管完成。MCP 需在新开的 Claude Code 会话中才会经过插件。'), text)
     assert.equal(view.find({ role: 'button', text: '接管' }), null)
     assert.ok(view.find({ role: 'button', text: '暂停接管' }), text)
     clean(view)
   } finally {
+    await view.unmount()
+  }
+})
+
+/** 把成功类提示挂的时间调短，走完测试再调回去。 */
+function quickNotices(): () => void {
+  const before = panel.panelOptions.noticeMs
+  panel.panelOptions.noticeMs = 60
+  return () => {
+    panel.panelOptions.noticeMs = before
+  }
+}
+
+test('成功类的提示过一会儿自己消失：“接管完成”那句没了，常驻的“已接管”那一块还在', async () => {
+  const restore = quickNotices()
+  let state = fakeState({ accounts: [accountView('a', { name: '主力', next: true, quota: okQuota() })] })
+  const backend = fakeBackend(state, {
+    'state.get': () => state,
+    'takeover.start': () => {
+      state = { ...state, takeover: taken() }
+      return state.takeover
+    }
+  })
+  const view = await show(backend.host)
+  try {
+    await view.press({ role: 'button', text: '接管' })
+    await view.press({ role: 'button', text: '确认接管' })
+    const done = '接管完成。MCP 需在新开的 Claude Code 会话中才会经过插件。'
+    assert.ok(view.find({ text: done }), words(view))
+    await sleep(150)
+    await view.settled()
+    assert.equal(view.find({ text: done }), null, words(view))
+    assert.ok(words(view).includes('已接管'), words(view))
+    clean(view)
+  } finally {
+    restore()
+    await view.unmount()
+  }
+})
+
+test('出错的提示不自己消失，要留到下一次操作', async () => {
+  const restore = quickNotices()
+  const backend = fakeBackend(oneAccount(), {
+    'takeover.start': () => ({ ok: false, error: '中转未运行，请稍后再试。' })
+  })
+  const view = await show(backend.host)
+  try {
+    await view.press({ role: 'button', text: '接管' })
+    await view.press({ role: 'button', text: '确认接管' })
+    assert.ok(view.find({ text: '中转未运行，请稍后再试。' }), words(view))
+    await sleep(150)
+    await view.settled()
+    assert.ok(view.find({ text: '中转未运行，请稍后再试。' }), words(view))
+    clean(view)
+  } finally {
+    restore()
+    await view.unmount()
+  }
+})
+
+test('提示换了一句以后，旧的那句的计时器不会把新的清掉', async () => {
+  const restore = quickNotices()
+  let state = fakeState({ accounts: [accountView('a', { name: '主力', next: true, quota: okQuota() })] })
+  const backend = fakeBackend(state, {
+    'state.get': () => state,
+    'takeover.start': () => {
+      state = { ...state, takeover: taken() }
+      return state.takeover
+    },
+    'accounts.import': () => ({ ok: false, error: '无法读取 CC Switch 的数据库。' })
+  })
+  const view = await show(backend.host)
+  try {
+    await view.press({ role: 'button', text: '接管' })
+    await view.press({ role: 'button', text: '确认接管' })
+    assert.ok(view.find({ text: '接管完成。MCP 需在新开的 Claude Code 会话中才会经过插件。' }), words(view))
+    // 成功的那句还挂着的时候，又出了一次错。
+    await view.press({ role: 'button', text: '从 CC Switch 导入' })
+    assert.ok(view.find({ text: '无法读取 CC Switch 的数据库。' }), words(view))
+    await sleep(150)
+    await view.settled()
+    assert.ok(view.find({ text: '无法读取 CC Switch 的数据库。' }), words(view))
+    clean(view)
+  } finally {
+    restore()
     await view.unmount()
   }
 })

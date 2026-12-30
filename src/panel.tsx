@@ -32,19 +32,36 @@ import { clock as clockAt, exactTimes, expiresSoon, expiryText, shortDuration, T
 import type { AccountInput, AccountView, Failure, ProxyLogEntry, QuotaBand, ResetCard, State, SwitchEvent } from './protocol'
 
 /**
- * 测试时换掉的三样：Orca 界面的语言、“现在”是几点、时钟隔多久走一次。
+ * 测试时换掉的四样：Orca 界面的语言、“现在”是几点、时钟隔多久走一次、成功类的提示挂多久。
  * 卡片上的倒计时按“现在”算，时钟一走就重画，不跟轮询间隔走。
  */
 export const panelOptions = {
   locale: (): string => env.locale,
   now: (): number => Date.now(),
-  tickMs: 15_000
+  tickMs: 15_000,
+  noticeMs: 10_000
 }
 
 /** 后台程序的最新状态，问到之前是 null。 */
 const state = atom<State | null>(null)
-/** 让人看一眼的提示：出了错，或者导入完了。 */
+/** 提示条上现在挂着的一句话：做成了什么，或者出了什么错。 */
 const notice = atom<{ text: string; tone: Tone } | null>(null)
+/** 成功类的提示自己消失用的计时器。换了新的提示、面板关掉时清掉。 */
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * 在提示条上挂一句话。成功类的挂满 panelOptions.noticeMs 毫秒自己消失，人看一眼就够了；
+ * 出错和“说不准”的留到下一次操作。这中间要是换了别的话，旧的计时器不会把新的清掉。
+ */
+function show(entry: { text: string; tone: Tone }): void {
+  if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+  set(notice, entry)
+  if (entry.tone !== 'success') return
+  noticeTimer = setTimeout(() => {
+    noticeTimer = undefined
+    if (read(notice) === entry) set(notice, null)
+  }, panelOptions.noticeMs)
+}
 const busy = atom(false)
 /** 正在填的账号表单。没有表单时是 null。 */
 const form = atom<(AccountInput & { id?: string }) | null>(null)
@@ -83,7 +100,7 @@ async function refresh(): Promise<void> {
     set(state, latest)
     if (read(draft) === null) set(draft, { thresholdPercent: String(latest.settings.thresholdPercent), pollSeconds: String(latest.settings.pollSeconds) })
   } catch (error) {
-    set(notice, { text: `无法获取后台程序状态：${describe(error)}`, tone: 'danger' })
+    show({ text:`无法获取后台程序状态：${describe(error)}`, tone: 'danger' })
   }
 }
 
@@ -93,7 +110,7 @@ async function act(work: () => Promise<void>): Promise<void> {
   try {
     await work()
   } catch (error) {
-    set(notice, { text: describe(error), tone: 'danger' })
+    show({ text:describe(error), tone: 'danger' })
   } finally {
     set(busy, false)
     await refresh()
@@ -146,7 +163,7 @@ async function saveForm(): Promise<void> {
       projectId: current.projectId.trim()
     })
     set(form, null)
-    set(notice, { text: current.id ? '已修改' : '已添加', tone: 'success' })
+    show({ text:current.id ? '已修改' : '已添加', tone: 'success' })
   })
 }
 
@@ -154,7 +171,7 @@ async function removeAccount(id: string): Promise<void> {
   set(removing, null)
   await act(async () => {
     await ask('accounts.remove', { id })
-    set(notice, { text: '已删除', tone: 'success' })
+    show({ text:'已删除', tone: 'success' })
   })
 }
 
@@ -163,7 +180,7 @@ async function useAccount(account: AccountView): Promise<void> {
   const active = read(state)?.takeover.active ?? false
   await act(async () => {
     await ask('accounts.use', { id: account.id })
-    set(notice, {
+    show({
       text: active
         ? `已切换至 ${account.name}，后续请求将使用该账号。`
         : `已将 ${account.name} 设为接管后的首选账号。当前未接管，使用中的账号不变。`,
@@ -176,7 +193,7 @@ async function importAccounts(): Promise<void> {
   await act(async () => {
     const result = await ask('accounts.import')
     if (result.added === 0 && result.skipped === 0 && result.failed === 0) {
-      set(notice, { text: '未在 CC Switch 中找到智谱账号，可点击“添加账号”手动添加。', tone: 'warning' })
+      show({ text:'未在 CC Switch 中找到智谱账号，可点击“添加账号”手动添加。', tone: 'warning' })
       return
     }
     // 只说发生过的事，没发生的不提。
@@ -185,7 +202,7 @@ async function importAccounts(): Promise<void> {
     if (result.skipped > 0) parts.push(`${result.skipped} 个已存在，已跳过`)
     if (result.failed > 0) parts.push(`${result.failed} 个因 CC Switch 中未填写团队组织 ID 和项目 ID，未导入`)
     if (result.renamed > 0) parts.push(`${result.renamed} 个已更新为 CC Switch 中的名称`)
-    set(notice, { text: `${parts.join('；')}。`, tone: result.added > 0 || result.renamed > 0 ? 'success' : 'warning' })
+    show({ text:`${parts.join('；')}。`, tone: result.added > 0 || result.renamed > 0 ? 'success' : 'warning' })
   })
 }
 
@@ -234,18 +251,18 @@ async function spendCard(account: AccountView, card: ResetCard): Promise<void> {
     } catch (error) {
       // 认不出“请求没送到”的一律按说不准处理：宁可让人多看一眼列表，也不把已经用掉的卡说成“使用失败”。
       const code = (error as { code?: unknown }).code
-      if (typeof code === 'string' && NOT_SENT.has(code)) set(notice, { text: `使用失败：${describe(error)}`, tone: 'danger' })
-      else set(notice, { text: NO_ANSWER, tone: 'warning' })
+      if (typeof code === 'string' && NOT_SENT.has(code)) show({ text:`使用失败：${describe(error)}`, tone: 'danger' })
+      else show({ text:NO_ANSWER, tone: 'warning' })
       return
     }
     if (reply.ok !== false) {
       // “5 小时”是数字开头，前面留一个空格；“每周”前面不留。
-      set(notice, { text: `已使用${/^[0-9]/.test(name) ? ' ' : ''}${name}。`, tone: 'success' })
+      show({ text:`已使用${/^[0-9]/.test(name) ? ' ' : ''}${name}。`, tone: 'success' })
     } else if ('uncertain' in reply && reply.uncertain === true) {
       // 连不上、超时，这一张用没用掉说不准。后台程序已经写好一句完整的话，原样显示，不写成“使用失败”。
-      set(notice, { text: reply.error, tone: 'warning' })
+      show({ text:reply.error, tone: 'warning' })
     } else {
-      set(notice, { text: `使用失败：${reply.error}`, tone: 'danger' })
+      show({ text:`使用失败：${reply.error}`, tone: 'danger' })
     }
   })
 }
@@ -256,18 +273,18 @@ async function saveSettings(): Promise<void> {
   const thresholdPercent = Number(current.thresholdPercent)
   const pollSeconds = Number(current.pollSeconds)
   if (!Number.isInteger(thresholdPercent) || thresholdPercent < 1 || thresholdPercent > 50) {
-    set(notice, { text: '阈值须为 1 至 50 之间的整数。', tone: 'danger' })
+    show({ text:'阈值须为 1 至 50 之间的整数。', tone: 'danger' })
     return
   }
   if (!Number.isInteger(pollSeconds) || pollSeconds < 10 || pollSeconds > 3600) {
-    set(notice, { text: '轮询间隔须为 10 至 3600 之间的整数（秒）。', tone: 'danger' })
+    show({ text:'轮询间隔须为 10 至 3600 之间的整数（秒）。', tone: 'danger' })
     return
   }
   set(notice, null)
   await act(async () => {
     await ask('settings.save', { thresholdPercent, pollSeconds })
     set(draft, null)
-    set(notice, { text: '设置已保存', tone: 'success' })
+    show({ text:'设置已保存', tone: 'success' })
   })
 }
 
@@ -278,7 +295,7 @@ async function takeOver(): Promise<void> {
   set(confirming, null)
   await act(async () => {
     const result = await ask('takeover.start')
-    set(notice, {
+    show({
       text: result.note?.tone === 'danger' ? `接管完成，有一项未生效：${result.note.text}` : '接管完成。MCP 需在新开的 Claude Code 会话中才会经过插件。',
       tone: 'success'
     })
@@ -290,8 +307,8 @@ async function pauseTakeover(): Promise<void> {
   set(confirming, null)
   await act(async () => {
     const result = await ask('takeover.pause')
-    if (result.note?.tone === 'danger') set(notice, { text: `已暂停接管，有一项未写回：${result.note.text}`, tone: 'warning' })
-    else set(notice, { text: before === 'other' ? '已暂停接管。配置原指向其他服务商，插件未做改动。' : '已暂停接管，两个配置文件已恢复为直连。', tone: 'success' })
+    if (result.note?.tone === 'danger') show({ text:`已暂停接管，有一项未写回：${result.note.text}`, tone: 'warning' })
+    else show({ text:before === 'other' ? '已暂停接管。配置原指向其他服务商，插件未做改动。' : '已暂停接管，两个配置文件已恢复为直连。', tone: 'success' })
   })
 }
 
@@ -308,7 +325,11 @@ export function setup(ctx: PanelContext): (() => void) | undefined {
   const timer = setInterval(() => {
     if (read(ctx.visible)) update(tick, (count) => count + 1)
   }, panelOptions.tickMs)
-  const stop = (): void => clearInterval(timer)
+  const stop = (): void => {
+    clearInterval(timer)
+    if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+    noticeTimer = undefined
+  }
   ctx.signal.addEventListener('abort', stop)
   return stop
 }
@@ -735,7 +756,8 @@ function controlBlock(current: State): OrcaNode {
   if (managing && takeover.active) {
     tone = 'success'
     title = '已接管'
-    text = `Claude Code 的模型请求经过插件，当前使用 ${next?.name ?? '—'}。MCP 需在新开的会话中才会经过插件。`
+    // 哪个账号在用，卡片上有“使用中”。MCP 要新开会话才经过插件这件事只在刚接管那一下要紧，写在一次性的提示里。
+    text = 'Claude Code 的模型请求和 MCP 均经过插件。'
   } else if (managing && takeover.pointsTo === 'zhipu') {
     tone = 'danger'
     title = '配置已恢复为直连'

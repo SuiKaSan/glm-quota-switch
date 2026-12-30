@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "glm-quota-switch",
   "name": "智谱额度切换",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "多个智谱团队版账号轮流用：额度快用完时自动换号，在 Orca 里看每个号的剩余额度和重置卡。",
   "engines": {
     "orca": ">=1.4.248"
